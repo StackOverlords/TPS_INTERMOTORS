@@ -13,8 +13,10 @@ import {
 } from "@/hooks/useSecondaryWindow";
 import { useGetOrderById } from "@/modules/orders/hooks/useGetOrderById";
 import { useBranchStore } from "@/states/branchStore";
+import { usePurchaseImportConfigStore } from "@/stores/purchaseImportConfigStore";
 import { useTabStore } from "@/states/tabStore";
 import { formatDateForSubmission, getTodayDate } from "@/utils/dateFormatters";
+import { documentExchangeRate } from "@/utils/exchangeRate";
 import { zodResolver } from "@hookform/resolvers/zod";
 import {
   AlertCircle,
@@ -57,6 +59,14 @@ import type { PurchaseDetailUpdate } from "../schemas/purchaseUpdate.schema";
 
 type CreationMode = "manual" | "order-import";
 
+const EXCHANGE_RATE_STORAGE_KEY = "purchase_exchange_rate";
+const DEFAULT_EXCHANGE_RATE = 6.96;
+
+const getSavedExchangeRate = (): number => {
+  const saved = parseFloat(localStorage.getItem(EXCHANGE_RATE_STORAGE_KEY) ?? "");
+  return Number.isFinite(saved) && saved > 0 ? saved : DEFAULT_EXCHANGE_RATE;
+};
+
 const CreatePurchase: React.FC = () => {
   const navigate = useNavigate();
   const branchId = useBranchStore((state) => state.selectedBranchId);
@@ -75,10 +85,7 @@ const CreatePurchase: React.FC = () => {
 
   // Estados para conversión de moneda
   const [isUSD, setIsUSD] = useState(false);
-  const [exchangeRate, setExchangeRate] = useState(() => {
-    const saved = localStorage.getItem("purchase_exchange_rate");
-    return saved ? parseFloat(saved) : 6.96;
-  });
+  const [exchangeRate, setExchangeRate] = useState(getSavedExchangeRate);
 
   // React Hook Form con Zod
   const methods = useForm<PurchaseCreate>({
@@ -122,10 +129,12 @@ const CreatePurchase: React.FC = () => {
     }
   }, [purchaseDetailsHook.details, setValue]);
 
-  // Guardar tipo de cambio en localStorage
-  useEffect(() => {
-    localStorage.setItem("purchase_exchange_rate", exchangeRate.toString());
-  }, [exchangeRate]);
+  // El T/C que el usuario escribe a mano se recuerda para la próxima compra.
+  // El que viene de un pedido importado NO se guarda: es propio de ese pedido.
+  const handleManualExchangeRate = (rate: number) => {
+    setExchangeRate(rate);
+    localStorage.setItem(EXCHANGE_RATE_STORAGE_KEY, rate.toString());
+  };
 
   // Función para convertir entre monedas
   const handleConvertCurrency = () => {
@@ -157,9 +166,20 @@ const CreatePurchase: React.FC = () => {
   // Efecto para cargar detalles del pedido cuando se selecciona uno
   useEffect(() => {
     if (orderData && selectedOrderId) {
+      // Arrastrar el T/C con el que se registró el pedido
+      const orderRate = documentExchangeRate(orderData.detalles);
+      if (orderRate) {
+        setExchangeRate(orderRate);
+      }
+
+      // % configurados en Configuración > Avanzado. Se leen con getState()
+      // para no recargar el pedido si alguien los cambia con la compra abierta.
+      const { incPVenta, incPVentaAlt } = usePurchaseImportConfigStore.getState();
+
       purchaseDetailsHook.loadFromOrder(
         orderData.detalles,
-        orderData.detalles.map((d: OrderDetailGetById) => d.producto)
+        orderData.detalles.map((d: OrderDetailGetById) => d.producto),
+        { incPVenta, incPVentaAlt }
       );
 
       setValue("id_pedido", selectedOrderId);
@@ -226,6 +246,7 @@ const CreatePurchase: React.FC = () => {
     setSelectedOrderId(null);
     purchaseDetailsHook.clearDetails();
     setValue("id_pedido", null);
+    setExchangeRate(getSavedExchangeRate());
   };
 
   // Reset form
@@ -234,6 +255,7 @@ const CreatePurchase: React.FC = () => {
     purchaseDetailsHook.clearDetails();
     setCreationMode("manual");
     setSelectedOrderId(null);
+    setExchangeRate(getSavedExchangeRate());
   }, [reset]);
 
   // Submit
@@ -428,7 +450,7 @@ const CreatePurchase: React.FC = () => {
                                   inputClassName="text-center"
                                   showEditIcon={false}
                                   onSubmit={(value) =>
-                                    setExchangeRate(
+                                    handleManualExchangeRate(
                                       parseFloat(value.toString()) || 0
                                     )
                                   }
