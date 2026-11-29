@@ -58,6 +58,33 @@ const applyEndOfDayToParams = (
   return result;
 };
 
+/**
+ * Token para reintentar una petición que el servidor rechazó con 401.
+ *
+ * - Si otra petición ya renovó la sesión mientras esta viajaba, se usa ese token.
+ * - Si no, el servidor rechazó un token que el SDK cree vigente. Pasa cuando el
+ *   reloj o la zona horaria de la PC están mal (el SDK calcula el vencimiento con
+ *   la hora local) o cuando el backend invalidó el token. Antes se reintentaba
+ *   con getValidAccessToken(), que devolvía el MISMO token rechazado y la sesión
+ *   se cerraba. Ahora se renueva con el refresh token, sin depender del reloj.
+ *   refreshTokens() reutiliza una renovación en curso y usa el lock entre
+ *   pestañas, así que varias peticiones con 401 no rotan el token varias veces.
+ *
+ * Las ventanas secundarias no renuevan: le piden la sesión a la principal.
+ */
+const getTokenAfterUnauthorized = async (
+  rejectedAuthHeader: string,
+): Promise<string | null> => {
+  if (isSecondaryWindow) return authSDK.getValidAccessToken();
+
+  const rejectedToken = rejectedAuthHeader.replace(/^Bearer\s+/i, "");
+  const currentToken = authSDK.getAccessToken();
+  if (currentToken && currentToken !== rejectedToken) return currentToken;
+
+  const tokens = await authSDK.refreshTokens();
+  return tokens.accessToken ?? null;
+};
+
 // ============================================================================
 // REQUEST INTERCEPTOR - Logging y preparación de requests
 // ============================================================================
@@ -220,13 +247,13 @@ apiClient.interceptors.response.use(
           }),
         );
 
-        // Retry once after forcing a token refresh.
-        // Covers the race where two parallel requests fire while the SDK mutex
-        // holds a refresh — one gets the new token, the other gets the stale one → 401.
+        // Retry once with a fresh token before giving up on the session.
         if (hadAuthHeader && !alreadyRetried && config) {
           config._retry = true;
           try {
-            const newToken = await authSDK.getValidAccessToken();
+            const newToken = await getTokenAfterUnauthorized(
+              String(config.headers.Authorization ?? ""),
+            );
             if (newToken) {
               config.headers.Authorization = `Bearer ${newToken}`;
               return apiClient(config);

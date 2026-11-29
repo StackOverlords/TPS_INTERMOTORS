@@ -19,7 +19,10 @@ export const apiConstructor = async ({
     headers
 }: ApiConstructor) => {
     try {
-        const token = await authSDK.getAccessToken();
+        // getValidAccessToken renueva el token si está por vencer o vencido.
+        // getAccessToken lo devolvía tal cual: con el token vencido las
+        // peticiones daban 401 (p. ej. Tipo/Forma/Responsable en compras vacíos).
+        const token = await authSDK.getValidAccessToken();
         const config = {
             url,
             method,

@@ -18,8 +18,7 @@ export const apiConstructor = async ({
     headers
 }: ApiConstructor) => {
     try { 
-        const token = await authSDK.getAccessToken();
-        //console.log(token)
+        const token = await authSDK.getValidAccessToken();
         const config = {
             url,
             method,

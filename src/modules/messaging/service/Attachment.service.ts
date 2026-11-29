@@ -32,7 +32,7 @@ export const attachmentService = {
     payload: SendAttachmentPayload,
     options: UploadOptions = {},
   ): Promise<Message> {
-    const token = await authSDK.getAccessToken();
+    const token = await authSDK.getValidAccessToken();
     const url = `${environment.apiUrl}/messaging/chats/${chatId}/attachments`;
 
     const form = new FormData();
