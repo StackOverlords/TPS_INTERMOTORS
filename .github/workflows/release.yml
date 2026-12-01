@@ -329,40 +329,61 @@ jobs:
         continue-on-error: true
         with:
           script: |
+            // Los clientes leen releases/latest/download/latest-<variante>.json:
+            // el release "latest" tiene que llevar el JSON de AMBAS variantes.
+            // - Se ignoran drafts: listReleases los devuelve primero y un draft
+            //   viejo (v1.7.4-t2) se copiaba como latest-t2.json.
+            // - Si existe el release de la otra variante con la MISMA versión,
+            //   se espera a que suba su JSON (los tags t1/t2 corren en paralelo).
             const variant = '${{ steps.extract_variant.outputs.VARIANT }}';
             const otherVariant = variant === 't1' ? 't2' : 't1';
+            const otherTag = context.ref.replace('refs/tags/', '').replace(/-t[12]$/, `-${otherVariant}`);
+            const assetName = `latest-${otherVariant}.json`;
+            const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-            try {
-              const releases = await github.rest.repos.listReleases({
+            const published = async () => {
+              const { data } = await github.rest.repos.listReleases({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 per_page: 100
               });
+              return data.filter((r) => !r.draft && !r.prerelease);
+            };
 
-              const otherVariantRelease = releases.data.find(r => r.tag_name.endsWith(`-${otherVariant}`));
+            const download = async (release) => {
+              const asset = release.assets.find((a) => a.name === assetName);
+              if (!asset) return null;
+              const response = await fetch(asset.browser_download_url);
+              if (!response.ok) return null;
+              return response.text();
+            };
 
-              if (otherVariantRelease) {
-                console.log(`Found other variant release: ${otherVariantRelease.tag_name}`);
-
-                const asset = otherVariantRelease.assets.find(a => a.name === `latest-${otherVariant}.json`);
-
-                if (asset) {
-                  console.log(`Found asset: ${asset.name}`);
-                  const response = await fetch(asset.browser_download_url);
-                  const content = await response.text();
-
-                  return {
-                    found: true,
-                    content: content,
-                    variant: otherVariant
-                  };
-                }
+            // 1. Misma versión de la otra variante: esperar hasta 30 min su JSON.
+            for (let attempt = 0; attempt < 60; attempt++) {
+              const sameVersion = (await published()).find((r) => r.tag_name === otherTag);
+              if (!sameVersion) break;
+              const content = await download(sameVersion);
+              if (content) {
+                console.log(`Usando ${assetName} de ${otherTag}`);
+                return { found: true, content, variant: otherVariant };
               }
-            } catch (e) {
-              console.log('Could not fetch other variant JSON:', e.message);
+              console.log(`${otherTag} existe pero aún no tiene ${assetName}; reintento en 30 s...`);
+              await sleep(30_000);
             }
 
-            return { found: false };
+            // 2. Sin release de la misma versión: el último publicado de esa variante.
+            const previous = (await published()).find(
+              (r) => r.tag_name.endsWith(`-${otherVariant}`) && r.assets.some((a) => a.name === assetName)
+            );
+            if (previous) {
+              const content = await download(previous);
+              if (content) {
+                console.log(`Usando ${assetName} de ${previous.tag_name}`);
+                return { found: true, content, variant: otherVariant };
+              }
+            }
+
+            return { found: false, variant: otherVariant };
 
       - name: Upload all variant JSON files to release
         uses: actions/github-script@v7
@@ -417,3 +438,12 @@ jobs:
               name: 'latest.json',
               data: fs.readFileSync(currentFilename)
             });
+
+            // 4. Sin el JSON de la otra variante, este release (que pasa a ser
+            //    "latest") deja a esa variante sin actualizaciones: que se vea.
+            if (!otherVariantData.found) {
+              core.setFailed(
+                `Falta latest-${otherVariantData.variant}.json en este release: los clientes ` +
+                `${otherVariantData.variant} no verán actualizaciones. Subilo a mano antes de seguir.`
+              );
+            }
