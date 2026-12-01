@@ -1,3 +1,17 @@
+# Versión 1.15.0
+
+### Novedades
+
+- **Importar pedido en compras.** Al importar un pedido en Registrar Compra, el tipo de cambio es el que tenía el pedido y no el último usado en la PC. Ese tipo de cambio no reemplaza al que se usa en las compras manuales: al cancelar la importación o limpiar el formulario vuelve el de siempre.
+- **Porcentajes al importar un pedido.** Cada producto importado toma un 120 % de incremento para el precio de venta y un 16 % para el precio con factura. Se pueden cambiar en Configuración > Avanzado > Compras: importar pedido.
+
+### Correcciones
+
+- **Registrar compra.** Tipo, Forma y Responsable a veces quedaban sin opciones y no se podía crear la compra. Ahora se cargan siempre y, si falla la conexión, se vuelven a pedir solos.
+- **Sesión.** Ya no se cierra sola cuando la hora o la zona horaria de la PC no coinciden con las del servidor: la sesión se renueva y la acción continúa.
+
+---
+
 # Versión 1.14.0
 
 ### Novedades
