@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router";
 import { TooltipProvider } from "./components/atoms/tooltip.tsx";
 import "./index.css";
+import "@/config/fontFaces.ts";
 import Navigation from "./navigation/Navigation.tsx";
 // import { Toaster as Sonner } from "./components/atoms/sonner.tsx";
 import "@/config/zodI18nConfig.ts";
@@ -19,9 +20,17 @@ import logger from "./utils/logger.ts";
 // import { useAppearanceStore } from "./stores/appearanceStore.ts";
 import { flushTabStorage } from "./states/tabStore.ts";
 import { getWindowManager } from "@/platform";
+import { WhatsNewDialog } from "@/modules/updates/components/WhatsNewDialog";
 import { PluginDialogHost } from "./plugins/components/PluginDialogHost.tsx";
 import { PluginKeybindingHost } from "./plugins/components/PluginKeybindingHost.tsx";
+import { startExternalPlugins } from "./plugins/bootstrapExternalPlugins.ts";
+import { serveSessionToSecondaryWindows } from "./services/secondaryWindowSession.ts";
 import { useEffect } from "react";
+import { applyCachedColorTheme } from "./themes/applyColorTheme.ts";
+import "./stores/colorThemeStore.ts";
+
+// Tema de color guardado, antes del primer render (sin parpadeo de colores por defecto).
+applyCachedColorTheme();
 
 // try {
 //   useThemeStore.getState().initializeTheme();
@@ -50,30 +59,12 @@ if (import.meta.env.VITE_DEV_PLUGINS === "1") {
 // ✨ [PRODUCTION] Cargar plugins externos instalados vía Module Federation.
 // Siempre activo — los plugins externos son primera clase, no solo dev.
 // Best-effort: errores aislados por plugin (no tumban la app ni el bootstrap dev).
-import("./plugins/loadExternalPlugins")
-  .then(({ loadExternalPlugins }) =>
-    // La fuente la resuelve el target: comandos Rust en escritorio, endpoints
-    // del backend en web. El pipeline de carga es el mismo en los dos.
-    import("./plugins/sources").then(({ getPluginSource }) =>
-      import("./plugins/plugin-manager").then(({ PluginManager }) =>
-        loadExternalPlugins(getPluginSource(), PluginManager)
-      )
-    )
-  )
-  .then((results) =>
-    // Exponer los resultados a la UI de gestión (badges de error de carga).
-    // Import dinámico: módulo liviano, no arrastra la pantalla PluginSettings.
-    import("./plugins/bootstrapLoadResults").then(({ setBootstrapLoadResults }) => {
-      setBootstrapLoadResults(results);
-      const failed = results.filter((r) => r.status === "failed");
-      if (failed.length > 0) {
-        logger.warn("[external-plugins] Plugins con error:", failed);
-      }
-    })
-  )
-  .catch((e) => {
-    logger.error("[external-plugins] bootstrap failed:", e);
-  });
+// En web espera a que haya sesión: ver plugins/bootstrapExternalPlugins.ts.
+startExternalPlugins();
+
+// Las ventanas secundarias que arrancan sin sesión vigente (token vencido) se
+// la piden a esta, que es la única que renueva tokens.
+serveSessionToSecondaryWindows();
 
 function App() {
   // ✅ Forzar guardado de tabs antes de cerrar la aplicación
@@ -117,6 +108,7 @@ function App() {
         <HotkeysProvider initiallyActiveScopes={["default", "esc-key"]}>
           <TooltipProvider>
             <Toaster />
+            <WhatsNewDialog />
             <PluginDialogHost />
             <PluginKeybindingHost />
             <ZoomManager />

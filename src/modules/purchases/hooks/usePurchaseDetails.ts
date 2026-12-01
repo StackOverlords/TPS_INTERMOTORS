@@ -49,6 +49,14 @@ export interface UIPurchaseDetailUpdate extends UIPurchaseDetail {
 // Union type para manejar ambos casos
 type PurchaseDetailUnion = UIPurchaseDetail | UIPurchaseDetailUpdate;
 
+/**
+ * Porcentajes de incremento que se aplican al importar un pedido
+ */
+export interface OrderImportMargins {
+  incPVenta: number;
+  incPVentaAlt: number;
+}
+
 // ==================== CONSTANTES ====================
 const DEFAULT_INC_P_VENTA = 0; // 0%
 const DEFAULT_INC_P_VENTA_ALT = 15; // 15%
@@ -68,14 +76,25 @@ export const usePurchaseDetails = <
 ) => {
   const [details, setDetails] = useState<T[]>([]);
 
+  // Al crear, el T.C. del formulario es el de todas las líneas. Al editar no:
+  // cada línea conserva el T.C. con que se registró y solo cambia si el
+  // usuario lo cambia a propósito (applyExchangeRate).
   useEffect(() => {
+    if (isEditMode) return;
     setDetails((prev) =>
       prev.map((d) => ({
         ...d,
         tc_compra: roundTo5Decimals(exchangeRate),
       })),
     );
-  }, [exchangeRate]);
+  }, [exchangeRate, isEditMode]);
+
+  /** Aplica un T.C. a todas las líneas (cambio explícito del usuario). */
+  const applyExchangeRate = useCallback((rate: number) => {
+    setDetails((prev) =>
+      prev.map((d) => ({ ...d, tc_compra: roundTo5Decimals(rate) })),
+    );
+  }, []);
 
   // ==================== FUNCIONES DE CÁLCULO ====================
   /**
@@ -439,7 +458,11 @@ export const usePurchaseDetails = <
    * Cargar detalles desde un pedido existente
    */
   const loadFromOrder = useCallback(
-    (orderDetails: OrderDetailGetById[], orderProducts?: ProductDetail[]) => {
+    (
+      orderDetails: OrderDetailGetById[],
+      orderProducts?: ProductDetail[],
+      margins?: OrderImportMargins,
+    ) => {
       const mappedDetails = orderDetails.map((detalle: OrderDetailGetById, index: number) => {
         // Buscar el producto completo si existe
         const product =
@@ -448,8 +471,11 @@ export const usePurchaseDetails = <
 
         const cantidad = Number(detalle.cantidad) || 1;
         const costo = roundTo5Decimals(parseFloat(String(detalle.costo || "0")) || 0);
-        const inc_p_venta = DEFAULT_INC_P_VENTA;
-        const inc_p_venta_alt = DEFAULT_INC_P_VENTA_ALT;
+        const inc_p_venta = margins?.incPVenta ?? DEFAULT_INC_P_VENTA;
+        const inc_p_venta_alt = margins?.incPVentaAlt ?? DEFAULT_INC_P_VENTA_ALT;
+        // T/C con el que se registró ese detalle en el pedido; si no tiene, el actual
+        const orderRate = Number(detalle.tc_compra);
+        const tc_compra = Number.isFinite(orderRate) && orderRate > 0 ? orderRate : exchangeRate;
 
         const precio_venta = calcularPrecioDesdeIncremento(costo, inc_p_venta);
         const precio_venta_alt = calcularPrecioDesdeIncremento(
@@ -465,7 +491,7 @@ export const usePurchaseDetails = <
           precio_venta,
           inc_p_venta_alt,
           precio_venta_alt,
-          tc_compra: roundTo5Decimals(exchangeRate),
+          tc_compra: roundTo5Decimals(tc_compra),
           //   moneda: DEFAULT_MONEDA,
           orden: index + 1,
           product: {
@@ -543,9 +569,11 @@ export const usePurchaseDetails = <
       precio_venta: roundTo5Decimals(Number(detail.precio_venta)),
       inc_p_venta_alt: roundTo5Decimals(Number(detail.inc_p_venta_alt)),
       precio_venta_alt: roundTo5Decimals(Number(detail.precio_venta_alt)),
-      tc_compra: roundTo5Decimals(exchangeRate),
+      tc_compra: roundTo5Decimals(
+        isEditMode ? Number(detail.tc_compra ?? exchangeRate) : exchangeRate,
+      ),
     })) as any;
-  }, [details, exchangeRate]);
+  }, [details, exchangeRate, isEditMode]);
 
   // ==================== LIMPIAR DETALLES ====================
   /**
@@ -595,6 +623,7 @@ export const usePurchaseDetails = <
     loadFromOrder,
     clearDetails,
     setDetailsComplete,
+    applyExchangeRate,
 
     // Cálculos
     getTotalCosto,

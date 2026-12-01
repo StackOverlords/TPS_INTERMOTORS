@@ -3,9 +3,13 @@
  *
  * Fase 4 Batch D: pantalla completa de gestión de plugins.
  *
+ * Sirve a los DOS targets: toda la diferencia entre escritorio y web queda del
+ * lado de `PluginSource`, así que esta pantalla no importa nada de Tauri.
+ *
  * Responsabilidades:
- * - Listar plugins instalados (TauriPluginSource.list())
- * - Instalar desde directorio/archivo (plugin-dialog)
+ * - Listar plugins instalados (PluginSource.list())
+ * - Instalar lo que devuelva PluginSource.pickBundle() — carpeta en escritorio,
+ *   zip en web
  * - Activar/Desactivar en vivo (setEnabled + loadExternalPlugins / deactivate)
  * - Desinstalar con confirmación (AlertDialog)
  * - Mostrar errores de carga del bootstrap (LoadResult.status === "failed")
@@ -32,7 +36,7 @@ import {
   TooltipTrigger,
 } from "@/components/atoms/tooltip";
 import { cn } from "@/lib/utils";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { logger } from "@/utils/logger";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -123,20 +127,55 @@ const PluginSettings = () => {
 
   const handleInstall = async () => {
     try {
-      const selected = await openDialog({
-        directory: true,
-        multiple: false,
-        title: "Seleccioná la carpeta del plugin",
-      });
+      // El selector lo abre la fuente, no esta pantalla: en escritorio es el
+      // diálogo nativo de Tauri y en web un `<input type="file">`. Cuando esto
+      // vivía acá, la pantalla importaba `@tauri-apps/plugin-dialog` directo y
+      // la instalación en web era imposible.
+      const bundle = await source.pickBundle();
 
-      if (!selected) return;
+      if (!bundle) {
+        // Cancelar no merece un toast, pero SÍ dejar rastro: cuando el portal
+        // de archivos de GTK devolvía null habiendo selección, esta rama se
+        // tomaba en silencio y no había forma de distinguirla de un usuario
+        // que efectivamente cerró el diálogo.
+        logger.info("[PluginSettings] Instalación cancelada: no se eligió ningún archivo.");
+        return;
+      }
 
-      const path = selected;
-      if (!path) return;
+      setInstallingId(bundle.label);
+      const newRef = await source.install(bundle);
 
-      setInstallingId(path);
-      const newRef = await source.install(path);
-      toast.success(`Plugin "${newRef.name}" instalado correctamente`);
+      // Instalar deja el bundle en el servidor, pero NO lo mete al manager de
+      // esta sesión. Sin este paso el plugin quedaba instalado y habilitado y
+      // aun así no aparecía en el sidebar hasta recargar, que es cuando
+      // main.tsx corre el bootstrap. La ruta de "activar" ya hacía esto; la de
+      // "instalar" se lo había salteado.
+      // La condición es isActive, NO isRegistered. Un plugin desinstalado en
+      // esta misma sesión seguía figurando como registrado —el manager no lo
+      // sacaba del mapa—, así que reinstalarlo caía en la rama de "ya cargado"
+      // y nunca se activaba: instalado, habilitado e Inactivo a la vez.
+      if (PluginManager.isActive(newRef.id)) {
+        // Reinstalar una versión nueva de algo que YA ESTÁ CORRIENDO no se
+        // puede resolver en caliente: Module Federation tiene el remote
+        // cacheado por nombre, así que seguiría ejecutándose el código viejo.
+        // Es mejor decirlo que fingir que se actualizó.
+        toast.success(`Plugin "${newRef.name}" actualizado en el servidor`, {
+          description:
+            "Recargá la app para que corra la versión nueva: la anterior sigue en memoria.",
+        });
+      } else {
+        const results = await loadExternalPlugins(source, PluginManager);
+        const result = results.find((r) => r.id === newRef.id);
+
+        if (result?.status === "failed") {
+          toast.error(`Plugin "${newRef.name}" instalado, pero no se pudo cargar`, {
+            description: result.error,
+          });
+        } else {
+          toast.success(`Plugin "${newRef.name}" instalado y activado`);
+        }
+      }
+
       await loadPlugins();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -222,10 +261,10 @@ const PluginSettings = () => {
     setIsUninstalling(true);
 
     try {
-      // Desactivar primero si está activo
-      if (PluginManager.isActive(id)) {
-        await PluginManager.deactivate(id);
-      }
+      // Desregistrar, no solo desactivar: desactivar deja la entrada en el
+      // manager, y esa entrada fantasma —de un plugin cuyos archivos ya no
+      // existen— rompía la reinstalación posterior en la misma sesión.
+      await PluginManager.unregister(id);
       await source.uninstall(id);
       toast.success(`Plugin "${name}" desinstalado`);
       await loadPlugins();

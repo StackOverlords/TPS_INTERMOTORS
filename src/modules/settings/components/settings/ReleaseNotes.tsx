@@ -1,5 +1,4 @@
 import { Button } from "@/components/atoms/button";
-import MarkdownPreview from "@uiw/react-markdown-preview";
 import {
   AlertCircle,
   Calendar,
@@ -11,7 +10,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import React from "react";
-import { useThemeStore } from "@/stores/themeStore";
+import { ReleaseNotesMarkdown } from "@/modules/updates/components/ReleaseNotesMarkdown";
 
 interface ReleaseNotesProps {
   // Información de versión
@@ -54,7 +53,6 @@ export default function ReleaseNotes({
   // onDismiss,
 }: ReleaseNotesProps) {
   const [showDetails, setShowDetails] = React.useState(true);
-  const { resolvedTheme } = useThemeStore();
   // alert(JSON.stringify(variant));
 
   return (
@@ -144,19 +142,7 @@ export default function ReleaseNotes({
                 {/* Contenido del markdown */}
                 {releaseNotes && (
                   <div>
-                    <MarkdownPreview
-                      source={releaseNotes}
-                      style={{
-                        backgroundColor: "transparent",
-                        color: resolvedTheme === "dark" ? "#f9fafb" : "#374151",
-                        fontSize: "14px",
-                        fontFamily: "inherit",
-                      }}
-                      wrapperElement={{
-                        "data-color-mode":
-                          resolvedTheme === "dark" ? "dark" : "light",
-                      }}
-                    />
+                    <ReleaseNotesMarkdown source={releaseNotes} />
                   </div>
                 )}
               </div>

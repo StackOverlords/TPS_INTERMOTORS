@@ -31,9 +31,9 @@ export function createAuthSDK(isSecondary: boolean): AuthSDK {
       }
     },
     tokenRefresh: {
+      // Renueva 15 min antes de vencer (bufferTime por defecto). Las pestañas y
+      // ventanas se coordinan con Web Locks: renueva una sola a la vez.
       enabled: true,
-      // bufferTime omitted — SDK internal inconsistency: scheduler treats it as ms, shouldRefreshToken() as seconds.
-      // Default fallbacks (900*1000 for scheduler, 900 for check) are internally consistent = 15 min both.
     },
     sessionValidation: {
       enabled: false,
@@ -42,8 +42,14 @@ export function createAuthSDK(isSecondary: boolean): AuthSDK {
     },
     tabSync: {
       enabled: true,
-      channelName: "tps-auth-sync"
+      channelName: "tps-auth-sync",
+      // Lo que espera una ventana secundaria a que la principal le pase la sesión.
+      sessionRequestTimeout: 3000,
     },
+    // Las ventanas secundarias comparten la sesión (IndexedDB) con la principal:
+    // no renuevan tokens ni la borran por su cuenta, y si su token venció se la
+    // piden a la principal. Un logout explícito sí cierra todas.
+    instanceRole: isSecondary ? "secondary" : "primary",
     // interceptors:{
     //   enabled: true,
     //   axiosInstance: apiClient,

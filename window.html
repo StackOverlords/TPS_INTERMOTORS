@@ -6,47 +6,31 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Secondary Window - TPS Intermotors</title>
     <script>
-      (function() {
+      // Tema antes del primer pintado: sin esto la ventana se ve blanca hasta
+      // que carga el JS (y con tema oscuro, un fogonazo blanco al abrirla).
+      // El tema se guarda en el store de la plataforma (un archivo en
+      // escritorio), que no se puede leer desde acá: el themeStore deja una
+      // copia síncrona en localStorage ("theme-resolved").
+      (function () {
+        var root = document.documentElement;
+        var theme = null;
+        try { theme = localStorage.getItem('theme-resolved'); } catch (e) {}
+        if (theme !== 'dark') theme = 'light';
+        if (theme === 'dark') root.classList.add('dark');
+        root.style.colorScheme = theme;
+        // Tema de color (Configuración > Apariencia): mismo caché que src/themes/applyColorTheme.ts.
         try {
-          const stored = localStorage.getItem('theme-storage');
-          
-          if (!stored) {
-            // Si no hay tema guardado, usar light por defecto
-            document.documentElement.style.colorScheme = 'light';
-            return;
-          }
-
-          const state = JSON.parse(stored).state;
-          const theme = state.theme || 'light';
-          
-          // Resolver el tema (system -> light/dark real)
-          let resolvedTheme;
-          if (theme === 'system') {
-            resolvedTheme = window.matchMedia('(prefers-color-scheme: dark)').matches 
-              ? 'dark' 
-              : 'light';
-          } else {
-            resolvedTheme = theme;
-          }
-          
-          document.documentElement.style.colorScheme = resolvedTheme;
-          
-          if (resolvedTheme === 'dark') {
-            document.documentElement.classList.add('dark');
-          } else {
-            document.documentElement.classList.remove('dark');
-          }
-          
-          console.log('[WindowHTML] Tema inicializado:', resolvedTheme, '(configurado:', theme + ')');
-        } catch (e) {
-          console.error('[WindowHTML] Error inicializando tema:', e);
-          document.documentElement.style.colorScheme = 'light';
-        }
+          var vars = JSON.parse(localStorage.getItem('intermotors:color-theme-vars') || 'null');
+          if (vars) for (var key in vars) if (key.indexOf('--') === 0) root.style.setProperty(key, vars[key]);
+        } catch (e) {}
       })();
     </script>
+    <!-- Fondo y carga mientras llega el JS (ver src/boot-theme.css). Va en un
+         archivo y no en línea: ver la nota al principio de ese archivo. -->
+    <link rel="stylesheet" href="/src/boot-theme.css" />
   </head>
   <body>
-    <div id="window-root"></div>
+    <div id="window-root"><div class="boot-loader" role="status"><span></span>Cargando…</div></div>
     <script type="module" src="/src/window-entry.tsx"></script>
   </body>
 </html>

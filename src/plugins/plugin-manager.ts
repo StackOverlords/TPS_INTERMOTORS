@@ -16,7 +16,7 @@
  * - getTheme: CABLEADO → lee useThemeStore.getState().resolvedTheme.
  * - storage: CABLEADO → crea TauriStorageAdapter scoped por pluginId.
  * - registerKeybinding: STUB seguro → TODO Fase 3 (cablear a keybindingsService).
- * - hasCapability: CABLEADO → verifica contra HOST_CAPABILITIES.
+ * - hasCapability: CABLEADO → verifica contra las capabilities del target activo.
  *
  * PROHIBIDO en esta fase:
  * - Modificar Navigation.tsx, Protected.Route.ts, appSidebar.tsx.
@@ -41,8 +41,15 @@ import type {
   PromptOptions,
   PromptResult,
   PluginStorageAPI,
+  PluginHttpAPI,
+  PluginHttpOptions,
 } from "@tps/plugin-sdk";
+import apiClient from "@/services/axios";
 import { RouteRegistry } from "./core/route-registry";
+import {
+  getCapabilitiesForTarget,
+  getCurrentTarget,
+} from "./core/capabilities";
 import { logger } from "@/utils/logger";
 import authSDK from "@/services/sdk-simple-auth";
 import { useThemeStore } from "@/stores/themeStore";
@@ -57,23 +64,22 @@ import { usePluginDialogStore } from "./stores/pluginDialogStore";
 // ---------------------------------------------------------------------------
 
 /**
- * Conjunto de capabilities que TPS soporta actualmente.
- * El kernel las valida contra el manifest.requires del plugin.
+ * Capabilities que ofrece el host EN ESTE TARGET.
  *
- * Fase 2: views, navigation, settings, notifications, commands, events, storage.
- * Fase 3 agregará: tabs, keybindings (cuando esté cableado).
+ * Se deriva de `core/capabilities.ts`, que es la única fuente de verdad. Antes
+ * había acá un set propio y CIEGO AL TARGET, heredado de la Fase 2: declaraba
+ * las mismas capabilities corriera donde corriera y no incluía `printing`.
+ * Resultado: un plugin que pedía `printing` —perfectamente soportado en los dos
+ * targets— se registraba pero el manager se negaba a activarlo.
+ *
+ * Tener dos listas era el problema de fondo, no el ítem que faltaba: cualquier
+ * capability nueva había que acordarse de agregarla en los dos lados.
+ *
+ * Se calcula una vez: el target no cambia durante la vida de la página.
  */
-const HOST_CAPABILITIES = new Set<Capability>([
-  "views",
-  "navigation",
-  "settings",
-  "notifications",
-  "commands",
-  "events",
-  "storage",
-  "tabs",          // Fase 3: cableado a tabStore (getActiveTab/onTabChange implementados)
-  "keybindings",   // Fase 3 Batch 5: registry aislado de plugins + PluginKeybindingHost listener
-]);
+const HOST_CAPABILITIES = new Set<Capability>(
+  getCapabilitiesForTarget(getCurrentTarget()),
+);
 
 // ---------------------------------------------------------------------------
 // Tipos internos del manager
@@ -128,6 +134,21 @@ interface ManagerEvent {
   pluginId: string;
   manifest: PluginManifest;
 }
+
+/**
+ * Resultado de `activate()`.
+ *
+ * Existe para que el caller pueda DECIR qué pasó. Con `Promise<void>`, un
+ * plugin que no arrancaba por falta de capabilities y uno cuyo `activate()`
+ * lanzaba se veían exactamente igual desde afuera —`isActive === false`— y el
+ * error que le llegaba al usuario enumeraba las dos causas posibles sin
+ * comprometerse con ninguna.
+ */
+export type ActivationResult =
+  | { ok: true }
+  | { ok: false; reason: "not-registered" }
+  | { ok: false; reason: "missing-capabilities"; missing: Capability[] }
+  | { ok: false; reason: "activate-threw"; error: unknown };
 
 /** Listener registrado en el bus pub/sub entre plugins. */
 interface PluginEventListener {
@@ -187,6 +208,118 @@ class PluginStorageImpl implements PluginStorageAPI {
       "[PluginManager] PluginStorageImpl.clear() no está implementado en Fase 2. " +
         "Los datos del plugin persisten hasta que se limpien manualmente."
     );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PluginHttpAPI implementación
+// ---------------------------------------------------------------------------
+
+/**
+ * Acceso HTTP al backend propio, sobre el cliente del host.
+ *
+ * Existe porque un plugin no tenía forma de hablar con el backend: `fetch`
+ * crudo devuelve 401 —no lleva el token— y el cliente del host no se puede
+ * importar desde un plugin externo, porque no es un módulo compartido de
+ * Module Federation y el alias `@/` no existe en su build.
+ *
+ * Delegar en `apiClient` en vez de armar un cliente propio no es pereza: es lo
+ * que hace que el plugin herede el token, la renovación de sesión y el formato
+ * de errores. Un cliente aparte se desincronizaría en el primer cambio de
+ * autenticación, y el bug aparecería recién cuando expire una sesión.
+ *
+ * Se devuelve el cuerpo ya deserializado y los errores se dejan propagar: el
+ * plugin decide si reintentar o avisarle al usuario.
+ */
+/**
+ * URL absoluta (`https://…`, `http:…`) o relativa al protocolo (`//host/…`).
+ *
+ * Con cualquiera de las dos, axios IGNORA `baseURL` y el interceptor del host le
+ * pone igual el token del usuario: la sesión terminaría en el servidor de un
+ * tercero. Es el error natural de quien confunde `http` con `http.external`
+ * (p. ej. llamar directo al servicio de impuestos desde un plugin de
+ * facturación), así que se corta acá con un mensaje que lo explica.
+ */
+const URL_ABSOLUTA = /^\s*(?:[a-z][a-z\d+\-.]*:|\/\/)/i;
+
+class PluginHttpImpl implements PluginHttpAPI {
+  // Campo explícito y no propiedad de parámetro: el proyecto compila con
+  // `erasableSyntaxOnly`, que prohíbe la forma corta.
+  private readonly pluginId: string;
+
+  constructor(pluginId: string) {
+    this.pluginId = pluginId;
+  }
+
+  get<T>(url: string, options?: PluginHttpOptions): Promise<T> {
+    return this.send<T>("get", url, undefined, options);
+  }
+
+  post<T>(url: string, body?: unknown, options?: PluginHttpOptions): Promise<T> {
+    return this.send<T>("post", url, body, options);
+  }
+
+  put<T>(url: string, body?: unknown, options?: PluginHttpOptions): Promise<T> {
+    return this.send<T>("put", url, body, options);
+  }
+
+  patch<T>(url: string, body?: unknown, options?: PluginHttpOptions): Promise<T> {
+    return this.send<T>("patch", url, body, options);
+  }
+
+  delete<T>(url: string, options?: PluginHttpOptions): Promise<T> {
+    return this.send<T>("delete", url, undefined, options);
+  }
+
+  private async send<T>(
+    method: "get" | "post" | "put" | "patch" | "delete",
+    url: string,
+    body: unknown,
+    options?: PluginHttpOptions,
+  ): Promise<T> {
+    if (URL_ABSOLUTA.test(url)) {
+      logger.warn(
+        `[PluginManager] El plugin "${this.pluginId}" intentó usar api.http con ` +
+          `una URL absoluta (${url}). Se bloqueó para no enviar el token del usuario.`,
+      );
+      throw new Error(
+        `api.http solo acepta rutas del backend propio, relativas a la API ` +
+          `(p. ej. "/facturas"), y recibió "${url}". Para servicios externos ` +
+          `usa la capability "http.external".`,
+      );
+    }
+
+    // La cabecera de autorización la pone el interceptor del host. Si el
+    // plugin manda la suya, pisarla lo dejaría hablando con una sesión que no
+    // es la del usuario, así que se descarta acá y no en el interceptor,
+    // donde ya sería tarde para avisar.
+    const headers = { ...options?.headers };
+
+    for (const clave of Object.keys(headers)) {
+      if (clave.toLowerCase() === "authorization") {
+        delete headers[clave];
+        logger.warn(
+          `[PluginManager] El plugin "${this.pluginId}" intentó fijar su propia ` +
+            `cabecera Authorization. Se ignoró: la sesión la maneja el host.`,
+        );
+      }
+    }
+
+    const config = {
+      params: options?.params,
+      headers,
+      signal: options?.signal,
+      // Segunda defensa: aunque algo se cuele por la validación de arriba,
+      // axios combina SIEMPRE con baseURL y el request no sale del backend propio.
+      allowAbsoluteUrls: false,
+    };
+
+    const response =
+      method === "get" || method === "delete"
+        ? await apiClient[method]<T>(url, config)
+        : await apiClient[method]<T>(url, body, config);
+
+    return response.data;
   }
 }
 
@@ -422,19 +555,24 @@ export class PluginManagerClass {
    * 3. Llamar a plugin.activate(api).
    * 4. Emitir evento de activación al bus del manager.
    *
+   * Devuelve POR QUÉ falló, en vez de solo dejar `isActive` en false. El caller
+   * no puede deducirlo mirando el estado: "capability faltante" y "activate()
+   * lanzó" se ven idénticos desde afuera, y el mensaje al usuario terminaba
+   * enumerando las dos causas sin saber cuál fue.
+   *
    * @param pluginId - ID del plugin a activar.
    */
-  async activate(pluginId: string): Promise<void> {
+  async activate(pluginId: string): Promise<ActivationResult> {
     const entry = this.plugins.get(pluginId);
 
     if (!entry) {
       logger.warn(`[PluginManager] Plugin "${pluginId}" no está registrado.`);
-      return;
+      return { ok: false, reason: "not-registered" };
     }
 
     if (entry.isActive) {
       logger.info(`[PluginManager] Plugin "${pluginId}" ya está activo. No-op.`);
-      return;
+      return { ok: true };
     }
 
     // Verificar capabilities requeridas
@@ -444,7 +582,11 @@ export class PluginManagerClass {
         `[PluginManager] Plugin "${pluginId}" requiere capabilities que el host no soporta: ` +
           `[${missingCapabilities.join(", ")}]. Plugin NO activado.`
       );
-      return;
+      return {
+        ok: false,
+        reason: "missing-capabilities",
+        missing: missingCapabilities,
+      };
     }
 
     // Crear PluginAPI scoped a este plugin
@@ -468,8 +610,12 @@ export class PluginManagerClass {
       logger.info(
         `[PluginManager] Plugin "${pluginId}" (${entry.plugin.manifest.name}) activado correctamente.`
       );
+
+      return { ok: true };
     } catch (error) {
       logger.error(`[PluginManager] Error al activar plugin "${pluginId}":`, error);
+
+      return { ok: false, reason: "activate-threw", error };
     }
   }
 
@@ -611,6 +757,29 @@ export class PluginManagerClass {
   }
 
   /**
+   * Saca el plugin del manager por completo.
+   *
+   * `deactivate()` limpia todo lo que el plugin registró pero DEJA la entrada
+   * en el mapa, y está bien: desactivar es reversible, después se reactiva.
+   * Desinstalar no lo es, y sin esto quedaba un fantasma.
+   *
+   * El fantasma no era teórico: `isRegistered()` seguía devolviendo true para
+   * un plugin cuyos archivos ya no existían en el servidor, y la pantalla de
+   * ajustes lo usaba para decidir si cargar un plugin recién instalado. Al
+   * reinstalar algo previamente desinstalado en la misma sesión, se lo trataba
+   * como "ya cargado" y nunca se activaba: aparecía instalado, habilitado e
+   * Inactivo al mismo tiempo.
+   */
+  async unregister(pluginId: string): Promise<void> {
+    if (!this.plugins.has(pluginId)) return;
+
+    await this.deactivate(pluginId);
+    this.plugins.delete(pluginId);
+
+    logger.info(`[PluginManager] Plugin "${pluginId}" desregistrado.`);
+  }
+
+  /**
    * Activa todos los plugins registrados en orden de registro.
    * Útil para inicialización al startup de la app.
    */
@@ -686,6 +855,7 @@ export class PluginManagerClass {
   private createPluginAPI(pluginId: string, entry: PluginEntry): PluginAPI {
     const manager = this;
     const storageImpl = new PluginStorageImpl(pluginId);
+    const httpImpl = new PluginHttpImpl(pluginId);
 
     const api: PluginAPI = {
       // ── Vistas y navegación ─────────────────────────────────────────────
@@ -974,6 +1144,11 @@ export class PluginManagerClass {
       // CABLEADO: TauriStorageAdapter scoped al pluginId.
 
       storage: storageImpl,
+
+      // ── Red ───────────────────────────────────────────────────────────────
+      // CABLEADO: el cliente HTTP del host, con su token y su refresh.
+
+      http: httpImpl,
 
       // ── Introspección ─────────────────────────────────────────────────────
 
