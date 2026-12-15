@@ -19,10 +19,11 @@ import {
 } from "@/modules/messaging/hooks/useMessagingUsers";
 import type { MessagingUser } from "@/modules/messaging/types/MessagingUser.types";
 import type { ProductGet } from "@/modules/products/types/ProductGet";
+import type { TransferRequest } from "../types/transferRequest.types";
 import { useChatStore } from "@/modules/messaging/stores/ChatStore";
 import { useBranchStore } from "@/states/branchStore";
 import { ArrowLeftRight, Loader2, Search, User, X } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useCreateTransferRequest } from "../hooks/useCreateTransferRequest";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -168,9 +169,18 @@ export function QuickTransferRequestModal({ product, open, onOpenChange }: Props
   const [notas, setNotas] = useState("");
   const [destinatarioError, setDestinatarioError] = useState("");
 
-  const { mutateAsync: createRequest, isPending } = useCreateTransferRequest();
+  const { mutateAsync: createRequest } = useCreateTransferRequest();
   const { handleError } = useErrorHandler();
   const sendTransferRequest = useChatStore((s) => s.sendTransferRequest);
+
+  // `isPending` de la mutación solo cubre la creación: se libera antes de que
+  // termine el envío al chat y el botón vuelve a habilitarse → doble solicitud.
+  // `submitting` cubre todo el flujo; el ref corta clics simultáneos antes del re-render.
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  // Si la solicitud ya se creó pero falló el envío al chat, el reintento
+  // reutiliza esta solicitud en vez de crear otra.
+  const createdRequestRef = useRef<TransferRequest | null>(null);
 
   const { groups } = useMessagingUsersGrouped();
   const userBranchMap = (() => {
@@ -199,6 +209,7 @@ export function QuickTransferRequestModal({ product, open, onOpenChange }: Props
     setCantidad(1);
     setNotas("");
     setDestinatarioError("");
+    createdRequestRef.current = null;
   };
 
   const handleOpenChange = (open: boolean) => {
@@ -208,7 +219,7 @@ export function QuickTransferRequestModal({ product, open, onOpenChange }: Props
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!product) return;
+    if (!product || submittingRef.current) return;
 
     if (!destinatario) {
       setDestinatarioError("Debes seleccionar un destinatario");
@@ -233,14 +244,19 @@ export function QuickTransferRequestModal({ product, open, onOpenChange }: Props
       return;
     }
 
+    submittingRef.current = true;
+    setSubmitting(true);
     try {
-      const result = await createRequest({
-        sucursal_solicitante_id: currentBranchId,
-        sucursal_destinataria_id: sucursalDestinatariaId,
-        usuario_destinatario_id: destinatario.id,
-        items: [{ producto_id: product.id, cantidad_solicitada: cantidad }],
-        notas: notas.trim() || undefined,
-      });
+      const result =
+        createdRequestRef.current ??
+        (await createRequest({
+          sucursal_solicitante_id: currentBranchId,
+          sucursal_destinataria_id: sucursalDestinatariaId,
+          usuario_destinatario_id: destinatario.id,
+          items: [{ producto_id: product.id, cantidad_solicitada: cantidad }],
+          notas: notas.trim() || undefined,
+        }));
+      createdRequestRef.current = result;
 
       await sendTransferRequest({
         toUserId: result.usuario_destinatario_id,
@@ -256,6 +272,9 @@ export function QuickTransferRequestModal({ product, open, onOpenChange }: Props
       handleOpenChange(false);
     } catch (error) {
       handleError({ error, customTitle: "No se pudo crear la solicitud" });
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -341,8 +360,8 @@ export function QuickTransferRequestModal({ product, open, onOpenChange }: Props
             >
               Cancelar
             </Button>
-            <Button type="submit" size="sm" disabled={isPending}>
-              {isPending ? (
+            <Button type="submit" size="sm" disabled={submitting}>
+              {submitting ? (
                 <>
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                   Enviando...
