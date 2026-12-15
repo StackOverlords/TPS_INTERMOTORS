@@ -35,7 +35,7 @@ import {
   User,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useCreateTransferRequest } from "../hooks/useCreateTransferRequest";
 import type {
@@ -56,7 +56,7 @@ interface ProductRow {
 
 interface Props {
   /** Called after a successful request creation. Phase 4 wires this to ChatStore. */
-  onSuccess?: (request: TransferRequest) => void;
+  onSuccess?: (request: TransferRequest) => void | Promise<void>;
   /** Pre-selected recipient (e.g. navigated from a chat conversation). */
   initialDestinatario?: MessagingUser | null;
 }
@@ -213,8 +213,16 @@ const TransferRequestCreateScreen = ({ onSuccess, initialDestinatario }: Props) 
   const [itemsError, setItemsError] = useState("");
 
   // ── Hooks ────────────────────────────────────────────────────────────────
-  const { mutateAsync: createRequest, isPending } = useCreateTransferRequest();
+  const { mutateAsync: createRequest } = useCreateTransferRequest();
   const { handleError } = useErrorHandler();
+
+  // `isPending` de la mutación se libera antes de que `onSuccess` termine de
+  // enviar el mensaje al chat → el botón se re-habilita y permite duplicar.
+  // `submitting` cubre todo el flujo; el ref corta clics simultáneos.
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  // Reintento tras fallo del envío al chat: reutiliza la solicitud ya creada.
+  const createdRequestRef = useRef<TransferRequest | null>(null);
 
   // Origin branch name
   const { data: originBranchData } = useGetBranchById(
@@ -326,6 +334,7 @@ const TransferRequestCreateScreen = ({ onSuccess, initialDestinatario }: Props) 
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     if (!validate()) return;
 
     const sucursalDestinatariaId = userBranchMap.get(destinatario!.id);
@@ -359,19 +368,30 @@ const TransferRequestCreateScreen = ({ onSuccess, initialDestinatario }: Props) 
       notas: notas.trim() || undefined,
     };
 
+    submittingRef.current = true;
+    setSubmitting(true);
     try {
-      const result = await createRequest(payload);
-      showSuccessToast({
-        title: "Solicitud creada",
-        description: `Solicitud de transferencia creada con ${items.length} producto${items.length !== 1 ? "s" : ""}`,
-        duration: 4000,
-      });
-      onSuccess?.(result);
+      let result = createdRequestRef.current;
+      if (!result) {
+        result = await createRequest(payload);
+        createdRequestRef.current = result;
+        showSuccessToast({
+          title: "Solicitud creada",
+          description: `Solicitud de transferencia creada con ${items.length} producto${items.length !== 1 ? "s" : ""}`,
+          duration: 4000,
+        });
+      }
+      await onSuccess?.(result);
     } catch (error) {
       handleError({
         error,
-        customTitle: "No se pudo crear la solicitud",
+        customTitle: createdRequestRef.current
+          ? "La solicitud se creó pero no se pudo enviar al chat. Reintentá."
+          : "No se pudo crear la solicitud",
       });
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -618,10 +638,10 @@ const TransferRequestCreateScreen = ({ onSuccess, initialDestinatario }: Props) 
                     <Button
                       type="submit"
                       size="sm"
-                      disabled={isPending}
+                      disabled={submitting}
                       variant="default"
                     >
-                      {isPending ? (
+                      {submitting ? (
                         <>
                           <Loader2 className="mr-2 size-4 animate-spin" />
                           Creando solicitud...

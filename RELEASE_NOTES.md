@@ -1,3 +1,11 @@
+# Versión 1.15.1
+
+### Correcciones
+
+- **Solicitudes de transferencia.** Ya no se crean dos solicitudes iguales al presionar dos veces "Solicitar". Cada solicitud muestra su número en el chat.
+
+---
+
 # Versión 1.15.0
 
 ### Novedades

@@ -703,6 +703,9 @@ export function TransferRequestCard({ requestId, currentUserId, isMine = false }
             <span className="text-[11px] font-semibold truncate text-foreground">
               Solicitud de transferencia
             </span>
+            <span className="text-[11px] font-mono shrink-0 text-muted-foreground">
+              #{request.id}
+            </span>
           </div>
           <EstadoBadge estado={request.estado} />
         </div>
